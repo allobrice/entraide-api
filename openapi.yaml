@@ -1,0 +1,114 @@
+openapi: 3.1.0
+info:
+  title: Entraide API
+  version: 0.1.0
+  description: >
+    API de l'app de voisinage Entraide. Authentification factice : l'en-tête
+    X-User-Id désigne l'utilisateur courant (u-alice, u-bruno, u-chloe en dev).
+servers:
+  - url: http://localhost:3000
+security:
+  - userId: []
+paths:
+  /health:
+    get:
+      security: []
+      responses:
+        '200':
+          description: Service disponible
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { status: { type: string, const: ok } }
+  /users/me:
+    get:
+      responses:
+        '200':
+          description: Utilisateur courant
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user]
+                properties: { user: { $ref: '#/components/schemas/User' } }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+  /items:
+    get:
+      parameters:
+        - name: category
+          in: query
+          schema: { $ref: '#/components/schemas/ItemCategory' }
+      responses:
+        '200':
+          description: Objets, du plus récent au plus ancien
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Item' } }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+  /items/{id}:
+    get:
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Fiche d'un objet et son propriétaire
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [item, owner]
+                properties:
+                  item: { $ref: '#/components/schemas/Item' }
+                  owner: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+components:
+  securitySchemes:
+    userId: { type: apiKey, in: header, name: X-User-Id }
+  schemas:
+    User:
+      type: object
+      required: [id, displayName, neighborhood]
+      properties:
+        id: { type: string }
+        displayName: { type: string }
+        neighborhood: { type: string }
+    ItemCategory:
+      type: string
+      enum: [tools, garden, kitchen, leisure, kids]
+    Item:
+      type: object
+      required: [id, ownerId, title, description, category, createdAt]
+      properties:
+        id: { type: string }
+        ownerId: { type: string }
+        title: { type: string }
+        description: { type: string }
+        category: { $ref: '#/components/schemas/ItemCategory' }
+        createdAt: { type: string, format: date-time, description: ISO 8601 UTC }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string, enum: [UNAUTHENTICATED, NOT_FOUND, INVALID_REQUEST] }
+            message: { type: string }
+  responses:
+    Unauthenticated:
+      description: X-User-Id absent ou inconnu
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    InvalidRequest:
+      description: Paramètre invalide
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    NotFound:
+      description: Ressource introuvable
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
