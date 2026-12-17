@@ -81,7 +81,9 @@ export function loanRoutes(store: MemoryStore, clock: Clock) {
   transition('/:id/extension', (loan, actorId, now) =>
     requestExtension(loan, actorId, store.listLoans({ itemId: loan.itemId }), now),
   )
-  transition('/:id/extension/accept', (loan, actorId) => acceptExtension(loan, actorId))
+  transition('/:id/extension/accept', (loan, actorId) =>
+    acceptExtension(loan, actorId, store.listLoans({ itemId: loan.itemId })),
+  )
   transition('/:id/extension/refuse', (loan, actorId) => refuseExtension(loan, actorId))
 
   app.get('/:id/reviews', (c) => {
