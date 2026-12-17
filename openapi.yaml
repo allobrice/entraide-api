@@ -1,10 +1,13 @@
 openapi: 3.1.0
 info:
   title: Entraide API
-  version: 0.1.0
+  version: 0.2.0
   description: >
     API de l'app de voisinage Entraide. Authentification factice : l'en-tête
     X-User-Id désigne l'utilisateur courant (u-alice, u-bruno, u-chloe en dev).
+    Les dates calendaires (startDate, endDate, newEndDate) sont au format
+    YYYY-MM-DD ; les horodatages sont en ISO 8601 UTC. « Aujourd'hui » s'entend
+    en UTC.
 servers:
   - url: http://localhost:3000
 security:
@@ -33,6 +36,28 @@ paths:
                 required: [user]
                 properties: { user: { $ref: '#/components/schemas/User' } }
         '401': { $ref: '#/components/responses/Unauthenticated' }
+  /users/{id}:
+    get:
+      summary: Profil public d'un utilisateur
+      description: >
+        Acteur : tout utilisateur authentifié. Renvoie l'utilisateur, sa note
+        moyenne et les avis visibles qu'il a reçus.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Utilisateur, note et avis visibles reçus
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user, rating, reviews]
+                properties:
+                  user: { $ref: '#/components/schemas/User' }
+                  rating: { $ref: '#/components/schemas/Rating' }
+                  reviews: { type: array, items: { $ref: '#/components/schemas/Review' } }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /items:
     get:
       parameters:
@@ -57,20 +82,297 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         '200':
-          description: Fiche d'un objet et son propriétaire
+          description: Fiche d'un objet, son propriétaire et la note du propriétaire
           content:
             application/json:
               schema:
                 type: object
-                required: [item, owner]
+                required: [item, owner, ownerRating]
                 properties:
                   item: { $ref: '#/components/schemas/Item' }
                   owner: { $ref: '#/components/schemas/User' }
+                  ownerRating: { $ref: '#/components/schemas/Rating' }
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '404': { $ref: '#/components/responses/NotFound' }
+  /items/{id}/loans:
+    post:
+      summary: Demander un prêt
+      description: >
+        Acteur : tout utilisateur authentifié sauf le propriétaire de l'objet
+        (403 FORBIDDEN sur son propre objet). Crée un prêt à l'état `requested`.
+        Règles : startDate ≥ aujourd'hui, endDate ≥ startDate, écart ≤ 14 jours
+        (sinon 400 INVALID_REQUEST). 409 CONFLICT si les dates chevauchent un
+        prêt `accepted` ou `handed_over` du même objet. 404 si l'objet est inconnu.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [startDate, endDate]
+              properties:
+                startDate: { type: string, format: date, description: YYYY-MM-DD }
+                endDate: { type: string, format: date, description: YYYY-MM-DD }
+                message: { type: string }
+      responses:
+        '201':
+          description: Prêt demandé
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [loan]
+                properties: { loan: { $ref: '#/components/schemas/Loan' } }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /loans:
+    get:
+      summary: Mes prêts ou mes emprunts
+      description: >
+        Acteur : tout utilisateur authentifié. `role=lender` : prêts où
+        l'utilisateur est prêteur ; `role=borrower` : prêts où il est
+        emprunteur. Tri : prêts en retard (`overdue`) d'abord, puis `createdAt`
+        décroissant. 400 si `role` est absent ou invalide.
+      parameters:
+        - name: role
+          in: query
+          required: true
+          schema: { type: string, enum: [lender, borrower] }
+      responses:
+        '200':
+          description: Prêts de l'utilisateur pour ce rôle
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [loans]
+                properties:
+                  loans: { type: array, items: { $ref: '#/components/schemas/Loan' } }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+  /loans/{id}:
+    get:
+      summary: Détail d'un prêt
+      description: >
+        Acteur : un participant du prêt (prêteur ou emprunteur). 404 si le prêt
+        est inconnu ou si l'utilisateur n'en est pas participant.
+      parameters:
+        - $ref: '#/components/parameters/LoanId'
+      responses:
+        '200':
+          description: Prêt, objet et participants
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [loan, item, lender, borrower]
+                properties:
+                  loan: { $ref: '#/components/schemas/Loan' }
+                  item: { $ref: '#/components/schemas/Item' }
+                  lender: { $ref: '#/components/schemas/User' }
+                  borrower: { $ref: '#/components/schemas/User' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /loans/{id}/accept:
+    post:
+      summary: Accepter une demande de prêt
+      description: >
+        Acteur : le prêteur. État requis : `requested` → `accepted`. Les autres
+        demandes `requested` du même objet dont les dates chevauchent passent à
+        `refused`, avec refusalReason « Objet déjà prêté sur ces dates ».
+      parameters:
+        - $ref: '#/components/parameters/LoanId'
+      responses:
+        '200': { $ref: '#/components/responses/LoanOk' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/InvalidState' }
+  /loans/{id}/refuse:
+    post:
+      summary: Refuser une demande de prêt
+      description: >
+        Acteur : le prêteur. État requis : `requested` → `refused`. Le motif
+        facultatif est enregistré dans refusalReason.
+      parameters:
+        - $ref: '#/components/parameters/LoanId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/LoanOk' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/InvalidState' }
+  /loans/{id}/cancel:
+    post:
+      summary: Annuler une demande ou un prêt accepté
+      description: >
+        Acteur : l'emprunteur. État requis : `requested` ou `accepted` →
+        `cancelled`. Le prêteur n'annule pas : il refuse avant d'accepter.
+      parameters:
+        - $ref: '#/components/parameters/LoanId'
+      responses:
+        '200': { $ref: '#/components/responses/LoanOk' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/InvalidState' }
+  /loans/{id}/hand-over:
+    post:
+      summary: Déclarer la remise de l'objet
+      description: >
+        Acteur : le prêteur. État requis : `accepted` → `handed_over`, à partir
+        du jour startDate. Renseigne handedOverAt.
+      parameters:
+        - $ref: '#/components/parameters/LoanId'
+      responses:
+        '200': { $ref: '#/components/responses/LoanOk' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/InvalidState' }
+  /loans/{id}/return:
+    post:
+      summary: Déclarer le retour de l'objet
+      description: >
+        Acteur : le prêteur. État requis : `handed_over` → `returned`.
+        Renseigne returnedAt.
+      parameters:
+        - $ref: '#/components/parameters/LoanId'
+      responses:
+        '200': { $ref: '#/components/responses/LoanOk' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/InvalidState' }
+  /loans/{id}/extension:
+    post:
+      summary: Demander une prolongation
+      description: >
+        Acteur : l'emprunteur. État requis : `handed_over`, aucune prolongation
+        déjà demandée (une seule par prêt), au plus tard le jour endDate.
+        newEndDate = endDate + 7 jours ; extension.status passe à `requested`.
+        409 CONFLICT si la nouvelle période chevauche un prêt `accepted` ou
+        `handed_over` du même objet ; 409 INVALID_STATE si l'état, le délai ou
+        l'unicité ne sont pas respectés.
+      parameters:
+        - $ref: '#/components/parameters/LoanId'
+      responses:
+        '200': { $ref: '#/components/responses/LoanOk' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/ConflictOrInvalidState' }
+  /loans/{id}/extension/accept:
+    post:
+      summary: Accepter la prolongation
+      description: >
+        Acteur : le prêteur. État requis : prolongation `requested` →
+        `accepted` ; endDate prend la valeur de newEndDate.
+      parameters:
+        - $ref: '#/components/parameters/LoanId'
+      responses:
+        '200': { $ref: '#/components/responses/LoanOk' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/InvalidState' }
+  /loans/{id}/extension/refuse:
+    post:
+      summary: Refuser la prolongation
+      description: >
+        Acteur : le prêteur. État requis : prolongation `requested` →
+        `refused` ; endDate est inchangée.
+      parameters:
+        - $ref: '#/components/parameters/LoanId'
+      responses:
+        '200': { $ref: '#/components/responses/LoanOk' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/InvalidState' }
+  /loans/{id}/reviews:
+    get:
+      summary: Avis d'un prêt
+      description: >
+        Acteur : un participant du prêt. `reviews` : avis visibles du prêt ;
+        `mine` : l'avis de l'utilisateur courant, visible ou non, ou null. Un
+        avis devient visible quand les deux participants ont donné le leur, ou
+        14 jours après returnedAt.
+      parameters:
+        - $ref: '#/components/parameters/LoanId'
+      responses:
+        '200':
+          description: Avis visibles et avis de l'utilisateur courant
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [reviews, mine]
+                properties:
+                  reviews: { type: array, items: { $ref: '#/components/schemas/Review' } }
+                  mine:
+                    oneOf:
+                      - $ref: '#/components/schemas/Review'
+                      - type: 'null'
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    post:
+      summary: Donner un avis sur l'autre participant
+      description: >
+        Acteur : un participant du prêt (prêteur ou emprunteur) ; la cible est
+        l'autre participant. État requis : `returned`, dans les 14 jours suivant
+        returnedAt, un seul avis par personne et par prêt (409 INVALID_STATE
+        sinon). rating : entier de 1 à 5 ; comment : 500 caractères au plus.
+      parameters:
+        - $ref: '#/components/parameters/LoanId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rating]
+              properties:
+                rating: { type: integer, minimum: 1, maximum: 5 }
+                comment: { type: string, maxLength: 500 }
+      responses:
+        '201':
+          description: Avis enregistré
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [review]
+                properties: { review: { $ref: '#/components/schemas/Review' } }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/InvalidState' }
 components:
   securitySchemes:
     userId: { type: apiKey, in: header, name: X-User-Id }
+  parameters:
+    LoanId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
   schemas:
     User:
       type: object
@@ -92,6 +394,75 @@ components:
         description: { type: string }
         category: { $ref: '#/components/schemas/ItemCategory' }
         createdAt: { type: string, format: date-time, description: ISO 8601 UTC }
+    LoanStatus:
+      type: string
+      enum: [requested, accepted, refused, cancelled, handed_over, returned]
+    LoanExtension:
+      type: object
+      required: [status, newEndDate, requestedAt]
+      properties:
+        status: { type: string, enum: [requested, accepted, refused] }
+        newEndDate: { type: string, format: date, description: YYYY-MM-DD }
+        requestedAt: { type: string, format: date-time, description: ISO 8601 UTC }
+    Loan:
+      type: object
+      required:
+        - id
+        - itemId
+        - lenderId
+        - borrowerId
+        - startDate
+        - endDate
+        - message
+        - refusalReason
+        - status
+        - overdue
+        - extension
+        - createdAt
+        - handedOverAt
+        - returnedAt
+      properties:
+        id: { type: string }
+        itemId: { type: string }
+        lenderId: { type: string }
+        borrowerId: { type: string }
+        startDate: { type: string, format: date, description: YYYY-MM-DD }
+        endDate:
+          type: string
+          format: date
+          description: YYYY-MM-DD, inclut la prolongation acceptée
+        message: { type: [string, 'null'] }
+        refusalReason: { type: [string, 'null'] }
+        status: { $ref: '#/components/schemas/LoanStatus' }
+        overdue:
+          type: boolean
+          description: Calculé par l'API, vrai si status = handed_over et endDate < aujourd'hui (UTC)
+        extension:
+          oneOf:
+            - $ref: '#/components/schemas/LoanExtension'
+            - type: 'null'
+        createdAt: { type: string, format: date-time, description: ISO 8601 UTC }
+        handedOverAt: { type: [string, 'null'], format: date-time, description: ISO 8601 UTC }
+        returnedAt: { type: [string, 'null'], format: date-time, description: ISO 8601 UTC }
+    Review:
+      type: object
+      required: [id, loanId, authorId, targetId, rating, comment, createdAt]
+      properties:
+        id: { type: string }
+        loanId: { type: string }
+        authorId: { type: string }
+        targetId: { type: string }
+        rating: { type: integer, minimum: 1, maximum: 5 }
+        comment: { type: [string, 'null'], maxLength: 500 }
+        createdAt: { type: string, format: date-time, description: ISO 8601 UTC }
+    Rating:
+      type: object
+      required: [average, count]
+      properties:
+        average:
+          type: [number, 'null']
+          description: Moyenne des avis visibles, arrondie au dixième ; null sans avis visible
+        count: { type: integer, minimum: 0, description: Nombre d'avis visibles }
     Error:
       type: object
       required: [error]
@@ -100,7 +471,9 @@ components:
           type: object
           required: [code, message]
           properties:
-            code: { type: string, enum: [UNAUTHENTICATED, NOT_FOUND, INVALID_REQUEST] }
+            code:
+              type: string
+              enum: [UNAUTHENTICATED, NOT_FOUND, INVALID_REQUEST, FORBIDDEN, CONFLICT, INVALID_STATE]
             message: { type: string }
   responses:
     Unauthenticated:
@@ -112,3 +485,25 @@ components:
     NotFound:
       description: Ressource introuvable
       content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Forbidden:
+      description: FORBIDDEN, action interdite pour cet utilisateur (mauvais rôle, propre objet)
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Conflict:
+      description: CONFLICT, les dates chevauchent un prêt accepted ou handed_over du même objet
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    InvalidState:
+      description: >
+        INVALID_STATE, transition interdite dans l'état actuel (avis déjà donné,
+        délai dépassé, prolongation déjà demandée…)
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    ConflictOrInvalidState:
+      description: CONFLICT (dates qui chevauchent) ou INVALID_STATE (transition interdite)
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    LoanOk:
+      description: Prêt mis à jour
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [loan]
+            properties: { loan: { $ref: '#/components/schemas/Loan' } }
