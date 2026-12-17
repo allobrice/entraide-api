@@ -182,7 +182,10 @@ paths:
     post:
       summary: Accepter une demande de prêt
       description: >
-        Acteur : le prêteur. État requis : `requested` → `accepted`. Les autres
+        Acteur : le prêteur. État requis : `requested` → `accepted`. 409
+        CONFLICT si les dates chevauchent (bornes incluses) un autre prêt
+        `accepted` ou `handed_over` du même objet : la demande reste
+        `requested` et aucune autre demande n'est refusée. Sinon, les autres
         demandes `requested` du même objet dont les dates chevauchent passent à
         `refused`, avec refusalReason « Objet déjà prêté sur ces dates ».
       parameters:
@@ -192,7 +195,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { $ref: '#/components/responses/InvalidState' }
+        '409': { $ref: '#/components/responses/ConflictOrInvalidState' }
   /loans/{id}/refuse:
     post:
       summary: Refuser une demande de prêt
@@ -281,7 +284,10 @@ paths:
       summary: Accepter la prolongation
       description: >
         Acteur : le prêteur. État requis : prolongation `requested` →
-        `accepted` ; endDate prend la valeur de newEndDate.
+        `accepted` ; endDate prend la valeur de newEndDate. 409 CONFLICT si la
+        période prolongée (endDate → newEndDate, bornes incluses) chevauche un
+        autre prêt `accepted` ou `handed_over` du même objet : la prolongation
+        reste `requested` et endDate ne change pas.
       parameters:
         - $ref: '#/components/parameters/LoanId'
       responses:
@@ -289,7 +295,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
-        '409': { $ref: '#/components/responses/InvalidState' }
+        '409': { $ref: '#/components/responses/ConflictOrInvalidState' }
   /loans/{id}/extension/refuse:
     post:
       summary: Refuser la prolongation

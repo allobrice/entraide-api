@@ -23,6 +23,11 @@ function blocksDates(loan: LoanRecord): boolean {
   return loan.status === 'accepted' || loan.status === 'handed_over'
 }
 
+/** Vrai si `period` chevauche un autre prêt accepted ou handed_over du même objet. */
+function conflictsWithOtherLoan(loan: LoanRecord, period: Period, itemLoans: readonly LoanRecord[]): boolean {
+  return itemLoans.some((other) => other.id !== loan.id && blocksDates(other) && overlaps(other, period))
+}
+
 export function isOverdue(loan: LoanRecord, today: string): boolean {
   return loan.status === 'handed_over' && loan.endDate < today
 }
@@ -122,7 +127,10 @@ export function requestLoan(params: {
   })
 }
 
-/** Le prêteur accepte ; les autres demandes du même objet qui chevauchent sont refusées. */
+/**
+ * Le prêteur accepte, sauf si la demande chevauche un autre prêt en cours (CONFLICT) ;
+ * les autres demandes du même objet qui chevauchent sont alors refusées.
+ */
 export function acceptLoan(
   loan: LoanRecord,
   actorId: UserId,
@@ -130,6 +138,9 @@ export function acceptLoan(
 ): Result<{ loan: LoanRecord; autoRefused: LoanRecord[] }> {
   const error = checkRole(loan, actorId, 'lender') ?? checkStatus(loan, ['requested'])
   if (error !== null) return { ok: false, error }
+  if (conflictsWithOtherLoan(loan, loan, itemLoans)) {
+    return fail('CONFLICT', 'Objet déjà prêté sur ces dates.')
+  }
   const autoRefused = itemLoans
     .filter((other) => other.id !== loan.id && other.status === 'requested' && overlaps(other, loan))
     .map((other): LoanRecord => ({ ...other, status: 'refused', refusalReason: AUTO_REFUSAL_REASON }))
@@ -181,8 +192,7 @@ export function requestExtension(
     return fail('INVALID_STATE', 'La prolongation se demande au plus tard le jour endDate.')
   }
   const newEndDate = addDays(loan.endDate, EXTENSION_DAYS)
-  const period = { startDate: loan.startDate, endDate: newEndDate }
-  if (itemLoans.some((other) => other.id !== loan.id && blocksDates(other) && overlaps(other, period))) {
+  if (conflictsWithOtherLoan(loan, { startDate: loan.endDate, endDate: newEndDate }, itemLoans)) {
     return fail('CONFLICT', 'Objet déjà prêté sur ces dates.')
   }
   return ok({
@@ -191,14 +201,22 @@ export function requestExtension(
   })
 }
 
-function answerExtension(loan: LoanRecord, actorId: UserId, accept: boolean): Result<LoanRecord> {
+function answerExtension(
+  loan: LoanRecord,
+  actorId: UserId,
+  answer: { accept: true; itemLoans: readonly LoanRecord[] } | { accept: false },
+): Result<LoanRecord> {
   const roleError = checkRole(loan, actorId, 'lender')
   if (roleError !== null) return { ok: false, error: roleError }
   const extension = loan.extension
   if (extension === null || extension.status !== 'requested') {
     return fail('INVALID_STATE', 'Aucune prolongation en attente.')
   }
-  if (!accept) return ok({ ...loan, extension: { ...extension, status: 'refused' } })
+  if (!answer.accept) return ok({ ...loan, extension: { ...extension, status: 'refused' } })
+  const period = { startDate: loan.endDate, endDate: extension.newEndDate }
+  if (conflictsWithOtherLoan(loan, period, answer.itemLoans)) {
+    return fail('CONFLICT', 'Objet déjà prêté sur les dates de la prolongation.')
+  }
   return ok({
     ...loan,
     endDate: extension.newEndDate,
@@ -206,10 +224,15 @@ function answerExtension(loan: LoanRecord, actorId: UserId, accept: boolean): Re
   })
 }
 
-export function acceptExtension(loan: LoanRecord, actorId: UserId): Result<LoanRecord> {
-  return answerExtension(loan, actorId, true)
+/** Le prêteur accepte la prolongation, sauf si la période prolongée chevauche un autre prêt en cours. */
+export function acceptExtension(
+  loan: LoanRecord,
+  actorId: UserId,
+  itemLoans: readonly LoanRecord[],
+): Result<LoanRecord> {
+  return answerExtension(loan, actorId, { accept: true, itemLoans })
 }
 
 export function refuseExtension(loan: LoanRecord, actorId: UserId): Result<LoanRecord> {
-  return answerExtension(loan, actorId, false)
+  return answerExtension(loan, actorId, { accept: false })
 }

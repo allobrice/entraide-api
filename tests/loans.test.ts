@@ -418,3 +418,73 @@ describe('prolongation', () => {
     expect(pick((await api.get(`/loans/${id}`, 'u-bruno')).body, 'loan', 'overdue')).toBe(false)
   })
 })
+
+describe('chevauchement vérifié à l\'acceptation (décision #35)', () => {
+  // Bruno a la perceuse du 17 au 20/12 ; Chloé la demande du 25 au 26/12.
+  async function scenario(api: ReturnType<typeof setup>) {
+    const bruno = await requestLoan(api, 'u-bruno', 'i-perceuse', '2026-12-17', '2026-12-20')
+    await expectOk(api.post(`/loans/${bruno}/accept`, 'u-alice'))
+    await expectOk(api.post(`/loans/${bruno}/hand-over`, 'u-alice'))
+    const chloe = await requestLoan(api, 'u-chloe', 'i-perceuse', '2026-12-25', '2026-12-26')
+    return { bruno, chloe }
+  }
+
+  it("409 CONFLICT sur l'acceptation d'une demande qui chevauche une prolongation acceptée", async () => {
+    const api = setup()
+    const { bruno, chloe } = await scenario(api)
+    const other = await requestLoan(api, 'u-chloe', 'i-perceuse', '2026-12-26', '2026-12-28')
+    await expectOk(api.post(`/loans/${bruno}/extension`, 'u-bruno'))
+    await expectOk(api.post(`/loans/${bruno}/extension/accept`, 'u-alice'))
+
+    const res = await api.post(`/loans/${chloe}/accept`, 'u-alice')
+    expect(res.status).toBe(409)
+    expect(errorCode(res)).toBe('CONFLICT')
+    const after = await api.get(`/loans/${chloe}`, 'u-chloe')
+    expect(pick(after.body, 'loan')).toMatchObject({ status: 'requested', refusalReason: null })
+    // Aucune autre demande n'est refusée automatiquement.
+    expect(pick((await api.get(`/loans/${other}`, 'u-chloe')).body, 'loan', 'status')).toBe('requested')
+  })
+
+  it("409 CONFLICT sur l'acceptation d'une prolongation qui chevauche un prêt accepté", async () => {
+    const api = setup()
+    const { bruno, chloe } = await scenario(api)
+    await expectOk(api.post(`/loans/${bruno}/extension`, 'u-bruno'))
+    await expectOk(api.post(`/loans/${chloe}/accept`, 'u-alice'))
+
+    const res = await api.post(`/loans/${bruno}/extension/accept`, 'u-alice')
+    expect(res.status).toBe(409)
+    expect(errorCode(res)).toBe('CONFLICT')
+    const after = await api.get(`/loans/${bruno}`, 'u-bruno')
+    expect(pick(after.body, 'loan')).toMatchObject({
+      status: 'handed_over',
+      endDate: '2026-12-20',
+      extension: { status: 'requested', newEndDate: '2026-12-27' },
+    })
+  })
+
+  it('garde les autres codes avant le chevauchement : 403 puis 409 INVALID_STATE', async () => {
+    const api = setup()
+    const { bruno, chloe } = await scenario(api)
+    await expectOk(api.post(`/loans/${bruno}/extension`, 'u-bruno'))
+    await expectOk(api.post(`/loans/${bruno}/extension/accept`, 'u-alice'))
+    const byBorrower = await api.post(`/loans/${chloe}/accept`, 'u-chloe')
+    expect(byBorrower.status).toBe(403)
+    expect(errorCode(byBorrower)).toBe('FORBIDDEN')
+    await expectOk(api.post(`/loans/${chloe}/cancel`, 'u-chloe'))
+    const cancelled = await api.post(`/loans/${chloe}/accept`, 'u-alice')
+    expect(cancelled.status).toBe(409)
+    expect(errorCode(cancelled)).toBe('INVALID_STATE')
+  })
+
+  it('accepte une prolongation dont la période touche un prêt accepté le lendemain de newEndDate', async () => {
+    const api = setup()
+    const bruno = await requestLoan(api, 'u-bruno', 'i-perceuse', '2026-12-17', '2026-12-20')
+    await expectOk(api.post(`/loans/${bruno}/accept`, 'u-alice'))
+    await expectOk(api.post(`/loans/${bruno}/hand-over`, 'u-alice'))
+    await expectOk(api.post(`/loans/${bruno}/extension`, 'u-bruno'))
+    const chloe = await requestLoan(api, 'u-chloe', 'i-perceuse', '2026-12-28', '2026-12-29')
+    await expectOk(api.post(`/loans/${chloe}/accept`, 'u-alice'))
+    const res = await expectOk(api.post(`/loans/${bruno}/extension/accept`, 'u-alice'))
+    expect(pick(res.body, 'loan', 'endDate')).toBe('2026-12-27')
+  })
+})
